@@ -1044,12 +1044,12 @@ const fileInput = document.getElementById('p-image-file');
                 if (window.db) {
                     await window.db.collection('settings').doc('catalog_meta').set({ lastUpdated: now }, { merge: true });
                 }
+                localStorage.removeItem('acc_catalog_cache_v1');
+                localStorage.removeItem('acc_catalog_ts_v1');
+                localStorage.removeItem('acc_catalog_ts_v2');
                 localStorage.setItem('acc_admin_cache_v1', JSON.stringify(products));
                 localStorage.setItem('acc_admin_ts_v1', String(now));
                 localStorage.setItem('acc_admin_fetched_at_v1', String(now));
-                const activeOnly = products.filter(p => p.active !== false);
-                localStorage.setItem('acc_catalog_cache_v1', JSON.stringify(activeOnly));
-                localStorage.setItem('acc_catalog_ts_v1', String(now));
             } catch (e) {
                 console.warn('Cache sync warning:', e);
             }
@@ -1071,11 +1071,13 @@ const fileInput = document.getElementById('p-image-file');
                         const cacheAgeMs = Date.now() - fetchedAt;
                         const cachedDataStr = localStorage.getItem('acc_admin_cache_v1');
 
+                        localStorage.removeItem('acc_catalog_cache_v1');
+                        localStorage.removeItem('acc_catalog_ts_v1');
                         if (cloudLastUpdated > 0 && cachedTs === cloudLastUpdated && cacheAgeMs < 30 * 60 * 1000 && cachedDataStr) {
                             const parsed = JSON.parse(cachedDataStr);
                             if (Array.isArray(parsed) && parsed.length > 0) {
-                                products = parsed;
-                                loadedFromCache = true;
+                                products = parsed.filter(p => p && typeof p.code === 'string' && p.code.trim() !== '');
+                                loadedFromCache = products.length > 0;
                                 console.log(`Loaded ${products.length} products from instant local cache (1 read used).`);
                             }
                         }
@@ -1094,7 +1096,10 @@ const fileInput = document.getElementById('p-image-file');
                             // Load products from Firestore
                             const fbProducts = [];
                             snapshot.forEach(doc => {
-                                fbProducts.push(doc.data());
+                                const data = doc.data();
+                                if (data && typeof data.code === 'string' && data.code.trim() !== '') {
+                                    fbProducts.push(data);
+                                }
                             });
                             products = fbProducts;
                             console.log(`Loaded ${products.length} products from Cloud Firestore.`);
@@ -1118,7 +1123,7 @@ const fileInput = document.getElementById('p-image-file');
                         if (cachedAdminStr) {
                             const parsedAdmin = JSON.parse(cachedAdminStr);
                             if (Array.isArray(parsedAdmin) && parsedAdmin.length > 0) {
-                                products = parsedAdmin;
+                                products = parsedAdmin.filter(p => p && typeof p.code === 'string' && p.code.trim() !== '');
                                 console.log(`Loaded ${products.length} products from local admin cache fallback.`);
                             }
                         }
@@ -1409,9 +1414,12 @@ const fileInput = document.getElementById('p-image-file');
             tableBody.innerHTML = '';
 
             const filtered = products.filter(p => {
-                const matchesSearch = p.code.toLowerCase().includes(query) || 
-                                      (p.details && p.details.toLowerCase().includes(query)) ||
-                                      p.category.toLowerCase().includes(query);
+                if (!p || !p.code) return false;
+                const codeStr = String(p.code);
+                const catStr = String(p.category || '');
+                const matchesSearch = codeStr.toLowerCase().includes(query) || 
+                                      (p.details && String(p.details).toLowerCase().includes(query)) ||
+                                      catStr.toLowerCase().includes(query);
                 const matchesCategory = catFilter === 'all' || p.category === catFilter;
                 const matchesMaterial = matFilter === 'all' || p.material === matFilter;
                 const matchesStatus = statusFilter === 'all' || 
@@ -1431,7 +1439,7 @@ const fileInput = document.getElementById('p-image-file');
             } else if (sortBy === 'views') {
                 filtered.sort((a, b) => (b.views || 0) - (a.views || 0));
             } else {
-                filtered.sort((a, b) => a.code.localeCompare(b.code));
+                filtered.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
             }
 
             // Paginate table to show matching products based on current limit

@@ -1385,12 +1385,11 @@ function renderExtraKidsFields(product, price, customSection, isPersonalized) {
 
 // Open Lightbox Modal for a product
 function openModal(product) {
-    // Increment views in Firebase silently
+    // Increment views in Firebase silently (use .update so deleted products are never recreated as ghost docs)
     if (window.db && product && product.code) {
-        window.db.collection('products').doc(product.code).set(
-            { views: firebase.firestore.FieldValue.increment(1) },
-            { merge: true }
-        ).catch(err => console.error("Error incrementing views:", err));
+        window.db.collection('products').doc(product.code).update(
+            { views: firebase.firestore.FieldValue.increment(1) }
+        ).catch(() => {});
     }
 
     const price = mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente;
