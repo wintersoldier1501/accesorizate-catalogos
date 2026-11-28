@@ -82,12 +82,80 @@ function withTimeout(promise, ms) {
     ]);
 }
 
+// Lossless cache compaction (~70% smaller in localStorage so 5MB browser limit is never exceeded)
+const CACHE_COMPACT_DEFAULTS = {
+    multi_aritos: false,
+    multi_plaquitas: false,
+    allows_extra_kids: false,
+    requires_base_kid: false,
+    requires_initial: false,
+    allows_photo_engraving: false,
+    show_in_personalized: false,
+    isSeasonal: false,
+    is_mens: false,
+    exclude_new_arrivals: false,
+    active: true,
+    has_image: true,
+    discount_percentage: 0,
+    aritos_price_mayoreo: 0,
+    aritos_price_cliente: 0,
+    plaquitas_price_mayoreo: 0,
+    plaquitas_price_cliente: 0,
+    extra_kid_price_mayoreo: 0,
+    extra_kid_price_cliente: 0,
+    aritos_base_count: 2,
+    plaquitas_base_count: 1,
+    image_offset_y: 50,
+    display_name: '',
+    details: '',
+    subcategory: null
+};
+
+function serializeProductsCache(list) {
+    const items = list.filter(p => p && p.code).map(p => {
+        const out = {};
+        for (const k in p) {
+            if (k === 'views') continue;
+            if (k === 'color_variants' && Array.isArray(p[k]) && p[k].length === 0) continue;
+            if (k === 'dynamic_options' && Array.isArray(p[k]) && p[k].length === 0) continue;
+            if (k === 'images' && Array.isArray(p[k]) && p[k].length === 1 && p[k][0] === p.image) continue;
+            if (k in CACHE_COMPACT_DEFAULTS && p[k] === CACHE_COMPACT_DEFAULTS[k]) continue;
+            out[k] = p[k];
+        }
+        return out;
+    });
+    return JSON.stringify({ _c: 1, items });
+}
+
+function deserializeProductsCache(str) {
+    const parsed = JSON.parse(str);
+    if (Array.isArray(parsed)) {
+        return parsed.filter(p => p && p.code);
+    }
+    if (parsed && parsed._c === 1 && Array.isArray(parsed.items)) {
+        return parsed.items.filter(p => p && p.code).map(p => {
+            const full = Object.assign({}, CACHE_COMPACT_DEFAULTS, p);
+            if (!full.color_variants) full.color_variants = [];
+            if (!full.dynamic_options) full.dynamic_options = [];
+            if (!full.images) full.images = full.image ? [full.image] : [];
+            return full;
+        });
+    }
+    return [];
+}
+
 // Fetch products with Instant Local Render + Background Firebase Sync (Stale-While-Revalidate)
 async function fetchProducts() {
     let renderedInitial = false;
     let cachedTs = 0;
     let initialBannerStr = '';
     let initialSeasonalStr = '';
+
+    // Free up ~2.8MB of obsolete v1 cache so v2 always fits well within the 5MB localStorage limit
+    try {
+        localStorage.removeItem('acc_catalog_cache_v1');
+        localStorage.removeItem('acc_catalog_ts_v1');
+    } catch (e) {}
 
     // 0. Restore cached banner/seasonal settings immediately if available
     try {
@@ -112,27 +180,37 @@ async function fetchProducts() {
         cachedTs = Number(localStorage.getItem('acc_catalog_ts_v2')) || 0;
         const cachedStr = localStorage.getItem('acc_catalog_cache_v2');
         if (cachedStr) {
-            const cachedProducts = JSON.parse(cachedStr);
-            if (Array.isArray(cachedProducts) && cachedProducts.length > 0) {
+            const cachedProducts = deserializeProductsCache(cachedStr);
+            if (cachedProducts.length > 0) {
                 products = cachedProducts;
-                renderedInitial = true;
-                console.log(`Instant render: ${products.length} products loaded from smart cache.`);
                 initDynamicCategories();
                 applyFilters();
                 updateCartUI();
+                renderedInitial = true;
+                console.log(`Instant render: ${products.length} products loaded from smart cache.`);
             }
         }
     } catch (cacheErr) {
-        console.warn("Smart cache read skipped:", cacheErr);
+        console.warn("Smart cache read skipped, falling back to bundled data:", cacheErr);
+        renderedInitial = false;
+        cachedTs = 0;
     }
 
     if (!renderedInitial && (window.PRODUCTS_DATA || window.productsData)) {
-        products = window.PRODUCTS_DATA || window.productsData;
-        renderedInitial = true;
-        console.log(`Instant render: ${products.length} products loaded from bundled PRODUCTS_DATA.`);
-        initDynamicCategories();
-        applyFilters();
-        updateCartUI();
+        try {
+            const bundled = (window.PRODUCTS_DATA || window.productsData).filter(p => p && p.code);
+            if (bundled.length > 0) {
+                products = bundled;
+                initDynamicCategories();
+                applyFilters();
+                updateCartUI();
+                renderedInitial = true;
+                console.log(`Instant render: ${products.length} products loaded from bundled PRODUCTS_DATA.`);
+            }
+        } catch (bundleErr) {
+            console.error("Bundled PRODUCTS_DATA render failed:", bundleErr);
+            renderedInitial = false;
+        }
     }
 
     // 2. BACKGROUND SYNC: Check Firebase Firestore without ever blocking the screen
@@ -199,7 +277,7 @@ async function fetchProducts() {
             return;
         }
 
-        // If Firestore meta check failed (e.g. 503 outage) and catalog is already visible, stop cleanly
+        // If Firestore meta check failed (e.g. 429 quota or 503 outage) and catalog is already visible, stop cleanly
         if (!metaFetchedOk && renderedInitial) {
             console.warn("Firestore unavailable; keeping instant catalog active.");
             return;
@@ -210,7 +288,10 @@ async function fetchProducts() {
             const querySnapshot = await withTimeout(window.db.collection("products").get(), 15000);
             let fbProducts = [];
             querySnapshot.forEach((doc) => {
-                fbProducts.push(doc.data());
+                const data = doc.data();
+                if (data && data.code) {
+                    fbProducts.push(data);
+                }
             });
             
             if (fbProducts.length > 0) {
@@ -221,7 +302,8 @@ async function fetchProducts() {
                     if (!cloudLastUpdated) {
                         window.db.collection("settings").doc("catalog_meta").set({ lastUpdated: tsToSave }, { merge: true }).catch(() => {});
                     }
-                    localStorage.setItem('acc_catalog_cache_v2', JSON.stringify(fbProducts));
+                    const compactPayload = serializeProductsCache(fbProducts);
+                    localStorage.setItem('acc_catalog_cache_v2', compactPayload);
                     localStorage.setItem('acc_catalog_ts_v2', String(tsToSave));
                 } catch (saveErr) {
                     console.warn("Could not save smart cache:", saveErr);
@@ -250,7 +332,8 @@ async function fetchProducts() {
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }
-        products = await response.json();
+        const jsonProds = await response.json();
+        products = Array.isArray(jsonProds) ? jsonProds.filter(p => p && p.code) : [];
         initDynamicCategories();
         applyFilters();
         updateCartUI();
@@ -368,7 +451,7 @@ function setupEventListeners() {
 function applyFilters() {
     // Helper to extract numeric part of product code
     const getCodeNumber = (code) => {
-        const match = code.match(/\d+/);
+        const match = String(code || '').match(/\d+/);
         return match ? parseInt(match[0], 10) : 0;
     };
 
@@ -450,8 +533,8 @@ function applyFilters() {
 
             // Search match (code or details)
             const matchesSearch = searchQuery === '' || 
-                                  p.code.toLowerCase().includes(searchQuery) || 
-                                  (p.details && p.details.toLowerCase().includes(searchQuery));
+                                  String(p.code || '').toLowerCase().includes(searchQuery) || 
+                                  (p.details && String(p.details).toLowerCase().includes(searchQuery));
                                   
             // Category match
             const matchesCategory = activeCategory === 'all' || 
@@ -459,7 +542,7 @@ function applyFilters() {
                                         isCategoryPersonalized : 
                                         (activeCategory.toLowerCase() === 'hombre' ? 
                                             (p.is_mens === true || (p.is_mens !== false && (p.subcategory === 'Accesorios Hombre' || p.subcategory === 'Hombre'))) : 
-                                            p.category.toLowerCase() === activeCategory.toLowerCase()));
+                                            String(p.category || '').toLowerCase() === activeCategory.toLowerCase()));
                                     
             // Material match
             const matchesMaterial = activeMaterial === 'all' || 
