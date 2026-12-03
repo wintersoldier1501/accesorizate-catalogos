@@ -16,6 +16,17 @@
         "scratch/**",
         "package.json",
         "package-lock.json"
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(webp|jpg|jpeg|png|svg|ico)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=2592000"
+            }
+          ]
+        }
       ]
     },
     {
@@ -31,6 +42,17 @@
         "scratch/**",
         "package.json",
         "package-lock.json"
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(webp|jpg|jpeg|png|svg|ico)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=2592000"
+            }
+          ]
+        }
       ]
     }
   ]

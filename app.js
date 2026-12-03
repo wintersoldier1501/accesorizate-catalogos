@@ -196,16 +196,27 @@ async function fetchProducts() {
         cachedTs = 0;
     }
 
-    if (!renderedInitial && (window.PRODUCTS_DATA || window.productsData)) {
+    if (!renderedInitial) {
         try {
-            const bundled = (window.PRODUCTS_DATA || window.productsData).filter(p => p && p.code);
-            if (bundled.length > 0) {
-                products = bundled;
-                initDynamicCategories();
-                applyFilters();
-                updateCartUI();
-                renderedInitial = true;
-                console.log(`Instant render: ${products.length} products loaded from bundled PRODUCTS_DATA.`);
+            if (!window.PRODUCTS_DATA && !window.productsData) {
+                await new Promise((resolve) => {
+                    const s = document.createElement('script');
+                    s.src = 'public/data/products_data.js?v=1.3';
+                    s.onload = resolve;
+                    s.onerror = resolve;
+                    document.head.appendChild(s);
+                });
+            }
+            if (window.PRODUCTS_DATA || window.productsData) {
+                const bundled = (window.PRODUCTS_DATA || window.productsData).filter(p => p && p.code);
+                if (bundled.length > 0) {
+                    products = bundled;
+                    initDynamicCategories();
+                    applyFilters();
+                    updateCartUI();
+                    renderedInitial = true;
+                    console.log(`Instant render: ${products.length} products loaded from on-demand PRODUCTS_DATA.`);
+                }
             }
         } catch (bundleErr) {
             console.error("Bundled PRODUCTS_DATA render failed:", bundleErr);
@@ -430,8 +441,25 @@ function setupEventListeners() {
         if (e.target === elements.modalOverlay) closeModal();
     });
     
-    // Infinite Scroll
+    // Subtle Scroll-to-Top Button
+    let scrollTopBtn = document.getElementById('scroll-top-btn');
+    if (!scrollTopBtn) {
+        scrollTopBtn = document.createElement('button');
+        scrollTopBtn.id = 'scroll-top-btn';
+        scrollTopBtn.className = 'scroll-top-btn';
+        scrollTopBtn.type = 'button';
+        scrollTopBtn.setAttribute('aria-label', 'Ir arriba');
+        scrollTopBtn.title = 'Ir arriba';
+        scrollTopBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>`;
+        scrollTopBtn.addEventListener('click', () => {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+        document.body.appendChild(scrollTopBtn);
+    }
+
+    // Infinite Scroll + Scroll-to-Top visibility
     window.addEventListener('scroll', () => {
+        updateScrollTopVisibility();
         if (renderedCount >= filteredProducts.length) return;
         
         const threshold = 300; // px from bottom
@@ -440,7 +468,7 @@ function setupEventListeners() {
         if (distanceToBottom < threshold) {
             renderNextPage();
         }
-    });
+    }, { passive: true });
     
     // Print events to handle full product rendering
     window.addEventListener('beforeprint', handleBeforePrint);
@@ -531,10 +559,16 @@ function applyFilters() {
             const isCategoryPersonalized = p.show_in_personalized === true || p.is_personalized === true || isLegacyPersonalized ||
                                    (p.details && p.details.toLowerCase().includes('graba')) || p.allows_photo_engraving === true;
 
-            // Search match (code or details)
-            const matchesSearch = searchQuery === '' || 
-                                  String(p.code || '').toLowerCase().includes(searchQuery) || 
-                                  (p.details && String(p.details).toLowerCase().includes(searchQuery));
+            // Smart Search match (accent-insensitive, multi-word across code, category, material, details & variants)
+            let matchesSearch = true;
+            if (searchQuery !== '') {
+                const norm = (str) => String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                const qNorm = norm(searchQuery);
+                const terms = qNorm.split(/\s+/).filter(Boolean);
+                const varNames = Array.isArray(p.color_variants) ? p.color_variants.map(v => v && v.name ? v.name : '').join(' ') : '';
+                const haystack = norm(`${p.code || ''} ${p.category || ''} ${p.subcategory || ''} ${p.material || ''} ${p.details || ''} ${varNames}`);
+                matchesSearch = terms.every(t => haystack.includes(t));
+            }
                                   
             // Category match
             const matchesCategory = activeCategory === 'all' || 
@@ -720,6 +754,7 @@ function renderNextPage() {
             const posnY = window.bannerSettings.positionY !== undefined ? window.bannerSettings.positionY : 50;
             heroWrap.innerHTML = `
                 <div class="hero-banner ${titleHtml ? 'has-overlay' : ''}" style="background-image: url('${window.bannerSettings.image}'); background-position: center ${posnY}%;">
+                    <img class="hero-banner-mobile-img" src="${window.bannerSettings.image}" alt="${window.bannerSettings.title || 'Banner Promocional'}">
                     <div class="hero-content">
                         ${titleHtml}
                         ${btnHtml}
@@ -1383,6 +1418,32 @@ function renderExtraKidsFields(product, price, customSection, isPersonalized) {
     updateTitlePrice(); // Initial render
 }
 
+// Helper: compute effective unit base price (applying wholesale discount_percentage when in mayoreo)
+function getEffectiveBasePrice(product) {
+    const raw = Number(mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente) || 0;
+    if (raw <= 0) return 0;
+    if (mode === 'mayoreo' && product.discount_percentage && product.discount_percentage > 0) {
+        return Math.round(raw * (1 - (product.discount_percentage / 100)));
+    }
+    return raw;
+}
+
+// Helper: update scroll-to-top button position and visibility
+function updateScrollTopVisibility() {
+    const btn = document.getElementById('scroll-top-btn');
+    if (!btn) return;
+    const isDrawerOpen = elements.cartDrawer && elements.cartDrawer.classList.contains('active');
+    const isModalOpen = elements.modalOverlay && elements.modalOverlay.classList.contains('active');
+    const floatingCart = document.getElementById('mobile-floating-cart');
+    const cartPillVisible = floatingCart && floatingCart.classList.contains('visible');
+    btn.classList.toggle('above-cart', Boolean(cartPillVisible));
+    if (window.scrollY > 550 && !isDrawerOpen && !isModalOpen) {
+        btn.classList.add('visible');
+    } else {
+        btn.classList.remove('visible');
+    }
+}
+
 // Open Lightbox Modal for a product
 function openModal(product) {
     // Increment views in Firebase silently (use .update so deleted products are never recreated as ghost docs)
@@ -1392,7 +1453,8 @@ function openModal(product) {
         ).catch(() => {});
     }
 
-    const price = mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente;
+    const rawModalPrice = Number(mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente) || 0;
+    const price = getEffectiveBasePrice(product);
     const imageSrc = product.has_image ? product.image : 'public/images/placeholder.webp';
     
     // Clean up any existing carousel container
@@ -1538,18 +1600,22 @@ function openModal(product) {
         elements.modalImage.src = imageSrc;
     }
     
-    let isVariablePrice = !price || price === 0;
+    let isVariablePrice = !rawModalPrice || rawModalPrice === 0;
+    const formatModalBaseTitle = () => {
+        if (isVariablePrice) {
+            return `${getProductLabel(product)} - <span style="color:var(--gold-primary);">Preventa</span>`;
+        }
+        if (rawModalPrice !== price) {
+            return `${getProductLabel(product)} - <del style="color:#999; font-size:0.8em; margin-right:5px;">$${rawModalPrice}</del>$${price}`;
+        }
+        return `${getProductLabel(product)} - $${price}`;
+    };
     if (isVariablePrice) {
-        elements.modalTitle.innerHTML = `${getProductLabel(product)} - <span style="color:var(--gold-primary);">Preventa</span>`;
+        elements.modalTitle.innerHTML = formatModalBaseTitle();
         elements.modalAddToCart.innerHTML = `Cotizar`;
     } else {
-        elements.modalAddToCart.innerHTML = window.mode === 'mayoreo' ? 'Agregar al Pedido' : 'Agregar a mi Lista';
-        if (mode === 'mayoreo' && product.discount_percentage && product.discount_percentage > 0) {
-            const discPrice = Math.round(price * (1 - (product.discount_percentage/100)));
-            elements.modalTitle.innerHTML = `${getProductLabel(product)} - <del style="color:#999; font-size:0.8em; margin-right:5px;">$${price}</del>$${discPrice}`;
-        } else {
-            elements.modalTitle.innerHTML = `${getProductLabel(product)} - $${price}`;
-        }
+        elements.modalAddToCart.innerHTML = mode === 'mayoreo' ? 'Agregar al Pedido' : 'Agregar a mi Lista';
+        elements.modalTitle.innerHTML = formatModalBaseTitle();
     }
     
     const displayMaterial = product.material === 'Aleación de Metales' ? 'Aleación/Otros' : product.material;
@@ -1673,7 +1739,7 @@ function openModal(product) {
                 </select>
             </div>
         `;
-        elements.modalTitle.textContent = `${getProductLabel(product)} - $${price}`;
+        elements.modalTitle.innerHTML = formatModalBaseTitle();
     } else if (hasCustomization) {
         customSection.style.display = 'block';
         customSection.innerHTML = '';
@@ -1681,7 +1747,7 @@ function openModal(product) {
         if (isPersonalized) {
             renderCustomizationFields(product, price, customSection);
         } else {
-            elements.modalTitle.textContent = `${getProductLabel(product)} - $${price}`;
+            elements.modalTitle.innerHTML = formatModalBaseTitle();
         }
         
         if (product.allows_extra_kids === true || product.requires_base_kid === true) {
@@ -1691,7 +1757,7 @@ function openModal(product) {
         renderDynamicOptionsFields(product, price, customSection);
     } else {
         customSection.style.display = 'none';
-        elements.modalTitle.textContent = `${getProductLabel(product)} - $${price}`;
+        elements.modalTitle.innerHTML = formatModalBaseTitle();
     }
     
     // Mutual exclusivity for photo vs text engraving
@@ -1902,6 +1968,7 @@ function openModal(product) {
 function closeModal() {
     elements.modalOverlay.classList.remove('active');
     document.body.style.overflow = '';
+    updateScrollTopVisibility();
 }
 
 // Shopping Cart Management
@@ -1966,7 +2033,7 @@ function updateCartUI() {
             if (!product) return;
             
             const qty = item.qty;
-            const basePrice = mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente;
+            const basePrice = getEffectiveBasePrice(product);
             const baseItems = product.multi_aritos === true ? (parseInt(product.aritos_base_count) || 2) : (parseInt(product.plaquitas_base_count) || 1);
             let extraPrice = 0;
             if (product.multi_aritos === true) {
@@ -2097,6 +2164,7 @@ function updateCartUI() {
         floatingCartBtn.classList.remove('visible', 'pulse');
     }
     floatingCartBtn.dataset.count = totalItems;
+    updateScrollTopVisibility();
     
     // Check Shipping Rules
     let shipping = 0;
@@ -2246,6 +2314,7 @@ function toggleCartDrawer() {
             floatingCartBtn.classList.remove('visible', 'pulse');
         }
     }
+    updateScrollTopVisibility();
 }
 
 function saveCart() {
@@ -2294,7 +2363,7 @@ function handleCheckout() {
         if (!product) return;
         
         const qty = item.qty;
-        const basePrice = mode === 'mayoreo' ? product.price_mayoreo : product.price_cliente;
+        const basePrice = getEffectiveBasePrice(product);
         const baseItems = product.multi_aritos === true ? (parseInt(product.aritos_base_count) || 2) : (parseInt(product.plaquitas_base_count) || 1);
         const aritosCount = parseInt(item.aritosCount) || baseItems;
         let aritosPrice = 0;

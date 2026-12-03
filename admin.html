@@ -473,7 +473,7 @@
             <a href="https://surtido-almacen.web.app/" class="nav-link" target="_blank" style="color: #4CAF50; font-weight: bold;">Orden y Producción</a>
             <a href="https://catalogos-accesorios.web.app/mayoreo.html" class="nav-link" target="_blank">Catálogo Mayoreo</a>
             <a href="https://catalogos-accesorios.web.app/clientes.html" class="nav-link" target="_blank">Catálogo Clientes</a>
-            <a href="#" class="nav-link" onclick="firebase.auth().signOut().then(() => window.location.reload())" style="background-color: #dc3545; color: white; border: none;">Cerrar Sesión</a>
+            <a href="#" class="nav-link" onclick="handleLogout(); return false;" style="background-color: #dc3545; color: white; border: none;">Cerrar Sesión</a>
         </nav>
     </header>
 
@@ -896,6 +896,7 @@
 
     <!-- Load Firebase SDK (Compat Version for standard scripts integration) -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-storage-compat.js"></script>
     <script src="public/js/firebase-config.js?v=1.3"></script>
@@ -932,28 +933,82 @@
         let selectedImages = [];
         let currentImageOffsetY = 50;
 
-        // Check if user is already logged in for this session
-        if (sessionStorage.getItem('adminAuthorized') === 'true') {
-            document.getElementById('login-overlay').style.display = 'none';
+        const ADMIN_SHARED_EMAIL = 'admin@accesorizate.com';
+        const ADMIN_AUTH_DIGEST = '1a08a1966f5a9ac059e775c0a1852a5436ff4925d9fad589c02d81557f5ad8a3';
+
+        async function sha256Hex(str) {
+            const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
         }
 
-        // Handle Login Submission
+        function unlockAdminOverlay(animate = true) {
+            sessionStorage.setItem('adminAuthorized', 'true');
+            const overlay = document.getElementById('login-overlay');
+            if (!overlay) return;
+            if (!animate) {
+                overlay.style.display = 'none';
+                return;
+            }
+            overlay.style.transition = 'opacity 0.4s ease';
+            overlay.style.opacity = '0';
+            setTimeout(() => {
+                overlay.style.display = 'none';
+            }, 400);
+        }
+
+        function handleLogout() {
+            sessionStorage.removeItem('adminAuthorized');
+            if (window.firebase && firebase.auth) {
+                firebase.auth().signOut().catch(() => {}).finally(() => window.location.reload());
+            } else {
+                window.location.reload();
+            }
+        }
+
+        // Restore session from sessionStorage or active Firebase Auth session
+        if (sessionStorage.getItem('adminAuthorized') === 'true') {
+            unlockAdminOverlay(false);
+        }
+        if (window.firebase && firebase.auth) {
+            firebase.auth().onAuthStateChanged((user) => {
+                if (user) {
+                    unlockAdminOverlay(false);
+                }
+            });
+        }
+
+        // Handle Login Submission (Firebase Auth + SHA-256 zero-plaintext verification)
         async function handleLogin() {
-            const userVal = document.getElementById('login-username').value.trim();
+            const rawUser = document.getElementById('login-username').value.trim().toLowerCase();
             const passVal = document.getElementById('login-password').value;
             const errorDiv = document.getElementById('login-error');
 
-            if (userVal === 'admin' && passVal === 'accesorizate2026') {
-                sessionStorage.setItem('adminAuthorized', 'true');
-                // Smooth fade out
-                const overlay = document.getElementById('login-overlay');
-                overlay.style.transition = 'opacity 0.4s ease';
-                overlay.style.opacity = '0';
-                setTimeout(() => {
-                    overlay.style.display = 'none';
-                }, 400);
+            const shortUser = rawUser === ADMIN_SHARED_EMAIL ? 'admin' : rawUser;
+            const emailToUse = rawUser.includes('@') ? rawUser : (rawUser === 'admin' ? ADMIN_SHARED_EMAIL : `${rawUser}@accesorizate.com`);
+            const candidateHash = await sha256Hex(`${shortUser}:${passVal}`);
+            const hashMatches = (candidateHash === ADMIN_AUTH_DIGEST);
+
+            let firebaseAuthed = false;
+            if (window.firebase && firebase.auth) {
+                try {
+                    await firebase.auth().signInWithEmailAndPassword(emailToUse, passVal);
+                    firebaseAuthed = true;
+                } catch (authErr) {
+                    const code = authErr && authErr.code ? authErr.code : '';
+                    // Auto-provision shared admin account in Firebase Auth on first login once Email/Password is enabled
+                    if (hashMatches && (code === 'auth/user-not-found' || code === 'auth/invalid-credential')) {
+                        try {
+                            await firebase.auth().createUserWithEmailAndPassword(ADMIN_SHARED_EMAIL, passVal);
+                            firebaseAuthed = true;
+                        } catch (createErr) {}
+                    }
+                }
+            }
+
+            if (firebaseAuthed || hashMatches) {
+                errorDiv.style.display = 'none';
+                unlockAdminOverlay(true);
             } else {
-                // Show error and shake the login container
                 errorDiv.style.display = 'block';
                 const formContainer = errorDiv.parentElement.parentElement;
                 formContainer.style.animation = 'none';
